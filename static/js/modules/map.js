@@ -144,6 +144,15 @@ class MapModule {
     }
 
     /**
+     * 重新计算地图尺寸（容器从隐藏/尺寸变化恢复时调用）
+     */
+    invalidateSize() {
+        if (this.map) {
+            this.map.invalidateSize();
+        }
+    }
+
+    /**
      * 适配视图到边界
      * @param {Object} bbox - 边界对象
      */

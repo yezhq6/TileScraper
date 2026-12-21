@@ -12,6 +12,14 @@ if (!Math.radians) {
     };
 }
 
+const BBOX_FIELD_IDS = ['manualNorth', 'manualSouth', 'manualWest', 'manualEast'];
+const BBOX_FIELD_BY_KEY = {
+    north: 'manualNorth',
+    south: 'manualSouth',
+    west: 'manualWest',
+    east: 'manualEast'
+};
+
 class CoreModule {
     constructor() {
         this.mapModule = new MapModule();
@@ -287,6 +295,16 @@ class CoreModule {
             this.applyManualBbox();
         });
 
+        // 修改坐标后清掉上一次的校验高亮
+        for (const id of BBOX_FIELD_IDS) {
+            const input = document.getElementById(id);
+            if (input) {
+                input.addEventListener('input', () => {
+                    input.classList.remove('is-invalid');
+                });
+            }
+        }
+
         // 统计瓦片数量按钮
         document.getElementById('calculateTilesBtn').addEventListener('click', () => {
             this.calculateTilesCount();
@@ -338,50 +356,144 @@ class CoreModule {
         document.getElementById('manualSouth').value = '';
         document.getElementById('manualWest').value = '';
         document.getElementById('manualEast').value = '';
+        this.clearBboxFeedback();
+    }
+
+    /**
+     * 清空边界输入框的校验状态
+     */
+    clearBboxFeedback() {
+        const feedback = document.getElementById('bboxApplyFeedback');
+        if (feedback) {
+            feedback.textContent = '';
+            feedback.className = 'form-text mt-1';
+        }
+        for (const id of BBOX_FIELD_IDS) {
+            const input = document.getElementById(id);
+            if (input) {
+                input.classList.remove('is-invalid');
+            }
+        }
+    }
+
+    /**
+     * 在输入框下方就近提示“应用边界”失败的原因，并高亮/聚焦有问题的输入框。
+     * 右下角的状态栏在页面滚动后经常看不到，因此这里必须就近反馈。
+     * @param {string} message - 提示文案
+     * @param {string|null} fieldId - 有问题的输入框 id
+     */
+    reportBboxError(message, fieldId = null) {
+        this.showStatus(message, 'danger');
+        const feedback = document.getElementById('bboxApplyFeedback');
+        if (feedback) {
+            feedback.textContent = message;
+            feedback.className = 'form-text mt-1 text-danger';
+        }
+        if (fieldId) {
+            const input = document.getElementById(fieldId);
+            if (input) {
+                input.classList.add('is-invalid');
+                input.focus();
+            }
+        }
     }
 
     /**
      * 应用手动边界
      */
     applyManualBbox() {
-        const north = parseFloat(document.getElementById('manualNorth').value);
-        const south = parseFloat(document.getElementById('manualSouth').value);
-        const west = parseFloat(document.getElementById('manualWest').value);
-        const east = parseFloat(document.getElementById('manualEast').value);
+        this.clearBboxFeedback();
+
+        const raw = {};
+        for (const [key, id] of Object.entries(BBOX_FIELD_BY_KEY)) {
+            raw[key] = document.getElementById(id).value;
+        }
+        const north = parseFloat(raw.north);
+        const south = parseFloat(raw.south);
+        const west = parseFloat(raw.west);
+        const east = parseFloat(raw.east);
 
         if (isNaN(north) || isNaN(south) || isNaN(west) || isNaN(east)) {
-            this.showStatus('请输入有效的边界坐标', 'danger');
+            const emptyKey = ['north', 'south', 'west', 'east']
+                .find((key) => Number.isNaN(parseFloat(raw[key])));
+            this.reportBboxError(
+                '请输入有效的边界坐标（北/南/西/东四个框都要填数字）',
+                BBOX_FIELD_BY_KEY[emptyKey]
+            );
             return;
         }
 
         // 验证坐标范围（与后端一致，避免 400）
         if (Math.abs(north) > 85.0511 || Math.abs(south) > 85.0511) {
-            this.showStatus('纬度必须在 ±85.0511° 范围内', 'danger');
+            this.reportBboxError(
+                '纬度必须在 ±85.0511° 范围内',
+                Math.abs(north) > 85.0511 ? 'manualNorth' : 'manualSouth'
+            );
             return;
         }
 
         if (Math.abs(west) > 180 || Math.abs(east) > 180) {
-            this.showStatus('经度必须在 ±180° 范围内', 'danger');
+            this.reportBboxError(
+                '经度必须在 ±180° 范围内',
+                Math.abs(west) > 180 ? 'manualWest' : 'manualEast'
+            );
             return;
         }
 
         // 验证边界
         if (north < south) {
-            this.showStatus('北界必须大于南界', 'danger');
+            this.reportBboxError('北界必须大于南界（北 > 南）', 'manualSouth');
             return;
         }
 
         if (west > east) {
-            this.showStatus('西界必须小于东界', 'danger');
+            this.reportBboxError('西界必须小于东界（西 < 东）', 'manualEast');
             return;
         }
 
         // 更新当前边界
         const bbox = { north, south, west, east };
-        this.mapModule.setCurrentBbox(bbox);
-        this.mapModule.addRectangle(bbox);
+        try {
+            this.mapModule.setCurrentBbox(bbox);
+            this.mapModule.addRectangle(bbox);
+        } catch (error) {
+            // 任何地图侧异常都要让用户看到，而不是点完没反应
+            console.error('应用边界失败:', error);
+            this.reportBboxError(
+                '应用边界失败: ' + (error && error.message ? error.message : error)
+            );
+            return;
+        }
 
+        // 回填规整后的数值（所见即所得）
+        this.updateBboxInputs(bbox);
+
+        // 顺便刷新瓦片数量统计，给出即时可见的结果
+        const minZoom = parseInt(document.getElementById('minZoom').value, 10);
+        const maxZoom = parseInt(document.getElementById('maxZoom').value, 10);
+        if (!Number.isNaN(minZoom) && !Number.isNaN(maxZoom) && minZoom <= maxZoom) {
+            const totalTiles = this.estimateTilesCount(
+                west, south, east, north, minZoom, maxZoom
+            );
+            const tileCountResult = document.getElementById('tileCountResult');
+            if (tileCountResult) {
+                tileCountResult.textContent = `总计：${totalTiles}`;
+            }
+        }
+
+        const feedback = document.getElementById('bboxApplyFeedback');
+        if (feedback) {
+            feedback.textContent = '边界已应用到地图';
+            feedback.className = 'form-text mt-1 text-success';
+        }
         this.showStatus('边界已应用', 'success');
+
+        // 地图在按钮上方，应用到视野外时滚过去，避免"点了没反应"的错觉
+        const mapEl = document.getElementById('map');
+        if (mapEl && typeof mapEl.scrollIntoView === 'function') {
+            this.mapModule.invalidateSize();
+            mapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
     }
 
     /**

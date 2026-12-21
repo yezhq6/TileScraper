@@ -9,7 +9,7 @@ import functools
 import hmac
 from urllib.parse import urlsplit
 
-from flask import Blueprint, Response, jsonify, render_template, request
+from flask import Blueprint, Response, jsonify, make_response, render_template, request
 from loguru import logger
 
 from ..config import config_manager
@@ -144,11 +144,14 @@ def index():
     # 代理是环境级配置（config.yaml 的 download.proxy / 环境变量），
     # 页面上完全不出现，改配置后重启生效（启动日志会打印当前模式）。
     # 输出路径默认值同样来自配置（paths.default_output_dir）
-    return render_template(
+    response = make_response(render_template(
         'index.html',
         default_output_dir=config_manager.get('paths.default_output_dir', 'tiles_datasets'),
         api_auth_required=bool(_configured_token()),
-    )
+    ))
+    # 首页没有缓存校验器，浏览器可能沿用旧 HTML；明确禁止缓存，避免与新的 JS 错配
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @main_bp.route('/api/health')
